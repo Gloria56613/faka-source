@@ -1,0 +1,23 @@
+# faka — daily backup (database + data/uploads + data/music)
+# Author: 眠梦
+#
+# This is an /etc/cron.d snippet. It runs as root because the backup script
+# needs read access to the MySQL backup credentials and writes to the private
+# backup directory (/var/backups/faka by default, mode 0700).
+# Install:
+#   sudo install -o root -g root -m 0644 deploy/cron/faka-backup /etc/cron.d/faka-backup
+#   sudo install -d -o root -g root -m 0750 /var/log/faka
+#   sudo install -d -o root -g root -m 0700 /var/backups/faka
+#   # then create /etc/faka/mysql-backup.cnf (chmod 0600) — see docs/BACKUP.md
+#
+# Do NOT wrap this command in an external `flock`: the script takes its own
+# lock ($BACKUP_DIR/.backup.lock) so a slow run is skipped safely and partial
+# dumps are never rotated in. To override RETENTION_DAYS / BACKUP_DIR / DATA_DIR,
+# edit the defaults at the top of deploy/backup/backup.sh or prefix this command
+# with VAR=value assignments (see docs/BACKUP.md).
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+# 03:15 every day. Output is appended to the backup log; rotate with logrotate.
+15 3 * * * root /var/www/faka/deploy/backup/backup.sh >> /var/log/faka/backup.log 2>&1

@@ -1,0 +1,62 @@
+# faka — repository hygiene
+# Author: 眠梦
+#
+# Golden rule: this repository is public. Never commit credentials, customer
+# data, database dumps, uploads, caches, backups or logs. Keep runtime
+# directories in the tree with .gitkeep and ignore their contents.
+
+# --- Local configuration and secrets ---------------------------------------
+.env
+.env.*
+!.env.example
+config.local.php
+*.local.php
+deploy/nginx/*.local.conf
+deploy/php/*.local.ini
+*.pem
+*.key
+*.crt
+
+# --- Runtime data (directories stay, contents never committed) -------------
+public/.well-known/acme-challenge/*
+!public/.well-known/acme-challenge/.gitkeep
+data/uploads/*
+!data/uploads/.gitkeep
+data/cache/*
+!data/cache/.gitkeep
+data/music/*
+!data/music/.gitkeep
+data/*.lock
+data/.*.lock
+data/sessions/
+
+# --- Database dumps, backups and archives ----------------------------------
+database/*.sql.gz
+database/*.sql
+server_scripts/*.sql
+backups/
+deploy/backup/backups/
+*.sql.gz
+*.dump
+*.zip
+*.tar.gz
+*.tgz
+
+# --- Logs -------------------------------------------------------------------
+logs/
+*.log
+*.log.*
+var/log/
+
+# --- Editor / OS / tooling noise -------------------------------------------
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+*.tmp
+*.temp
+.DS_Store
+Thumbs.db
+.phpunit.result.cache
+.php-cs-fixer.cache
