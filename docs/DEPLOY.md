@@ -66,7 +66,7 @@ The examples use these placeholders — replace all of them:
 
 ### 1.0.3 notes for operators
 
-- **No new Nginx, PHP-FPM, cron or `config.local.php` keys are required for 1.0.3**; existing deployment configs and cron remain valid. Platform-fee and withdrawal settings are stored in the database and managed in the admin UI, not in `config.local.php`.
+- **No new Nginx, PHP-FPM or cron settings are required for 1.0.3**; existing deployment configs and cron remain valid. There is one optional config key, `feedback_email` (default `gloriastudio@163.com`, env `FK_FEEDBACK_EMAIL`), which controls the merchant admin sidebar's 「帮助与反馈 → 建议反馈」 mailto link. Set it to your own address when redeploying a fork, or leave it blank to hide the entry. Platform-fee and withdrawal settings are stored in the database and managed in the admin UI, not in `config.local.php`.
 - Platform fee is currently a **single global rate**; no per-merchant rate UI. Auto payout requires the platform admin's 易支付 account to have the transfer/代付 API enabled and configured. There is no automatic refund flow. Platform-collected merchants' payment settings are locked by design; the platform admin manages the platform channels.
 - Platform admin accounts are protected from disable/delete in 商户管理 because platform-collected orders depend on the platform owner's payment configuration. Do not remove the low-id platform admin account from the database while platform collection is in use.
 - If an auto-payout response is ambiguous (`-97` / `-98`), the withdrawal stays in status 1 and the amount remains reserved; use 刷新状态 to query or 确认已到账 after checking the receiving account. Do not mark it failed manually without verifying no transfer occurred.
@@ -130,6 +130,7 @@ Do **not** `chown -R www-data` the source tree: a file-write bug would then beco
 cd /var/www/faka
 cp app/config.example.php app/config.local.php
 # Edit: db_host, db_port, db_name, db_user, db_pass, app_url, app_timezone, debug
+# Optional: feedback_email (merchant admin 「建议反馈」 recipient; blank hides the entry)
 ```
 
 - **Never commit `app/config.local.php` or `.env`.** `.gitignore` covers both; check `git status` before committing.

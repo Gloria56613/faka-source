@@ -32,6 +32,11 @@ define('APP_URL', rtrim((string)$fkCfg('app_url', ''), '/'));
 define('FK_DEBUG', filter_var($fkCfg('debug', false), FILTER_VALIDATE_BOOLEAN));
 date_default_timezone_set((string)$fkCfg('app_timezone', 'Asia/Shanghai'));
 
+/* 商户后台「建议反馈」的收件邮箱。
+   默认指向原作者邮箱；下载/二改部署时可在 config.local.php 中改 feedback_email，
+   或设置环境变量 FK_FEEDBACK_EMAIL。留空（或填写非法地址）时后台隐藏该入口。 */
+define('FEEDBACK_EMAIL', trim((string)$fkCfg('feedback_email', 'gloriastudio@163.com')));
+
 function db(): PDO {
   static $pdo = null;
   if (!$pdo) {
@@ -60,6 +65,13 @@ function j($data, int $code = 200) { http_response_code($code); header('Content-
 function post(string $k, $d = '') { return trim((string)($_POST[$k] ?? $d)); }
 function get(string $k, $d = '') { return trim((string)($_GET[$k] ?? $d)); }
 function money($n): string { return number_format((float)$n, 2, '.', ''); }
+
+/* 可用的建议反馈邮箱；为空/非法时返回空串（后台侧边栏会隐藏入口） */
+function feedback_email(): string {
+  if (!defined('FEEDBACK_EMAIL')) return '';
+  $email = trim((string)FEEDBACK_EMAIL);
+  return ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) ? $email : '';
+}
 
 function setting(string $k, $d = '') {
   static $cache = null;

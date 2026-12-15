@@ -51,6 +51,22 @@
   <a href="/admin/diag" class="<?= $nav==='diag'?'on':'' ?>">🩺 <span>环境诊断</span></a>
   <?php endif; ?>
 
+  <?php $__fbEmail = function_exists('feedback_email') ? feedback_email() : ''; ?>
+  <?php if ($__fbEmail !== ''): ?>
+  <?php
+    $__fbM = merchant() ?: [];
+    $__fbBody = "店铺：" . (string)($__fbM['shop_name'] ?? '')
+      . "\n账号：" . (string)($__fbM['username'] ?? '')
+      . "\n版本：" . FK_VERSION
+      . "\n\n我的建议 / 问题：\n\n（请勿在邮件中发送支付密钥、密码、SMTP 授权码、数据库密码或买家隐私信息）";
+    $__fbHref = 'mailto:' . $__fbEmail
+      . '?subject=' . rawurlencode('发卡网源码 建议反馈')
+      . '&body=' . rawurlencode($__fbBody);
+  ?>
+  <div class="side-grp">帮助与反馈</div>
+  <a href="<?= e($__fbHref) ?>" title="发送邮件至 <?= e($__fbEmail) ?>" aria-label="建议反馈（发送邮件）">💡 <span>建议反馈</span></a>
+  <?php endif; ?>
+
   <div class="side-foot">
     <?php
     $__mm = merchant();

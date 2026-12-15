@@ -6,7 +6,8 @@
  * config.local.php 已被 .gitignore 忽略，请勿提交到版本库。
  *
  * 也支持环境变量（适合容器部署）：FK_DB_HOST / FK_DB_NAME /
- * FK_DB_USER / FK_DB_PASS / FK_DB_PORT / FK_APP_URL / FK_APP_TIMEZONE / FK_DEBUG
+ * FK_DB_USER / FK_DB_PASS / FK_DB_PORT / FK_APP_URL / FK_APP_TIMEZONE / FK_DEBUG /
+ * FK_FEEDBACK_EMAIL
  */
 return [
     // 【必须替换】数据库连接
@@ -25,4 +26,8 @@ return [
 
     // 【可替换】生产环境必须为 false；true 时异常会输出堆栈到页面
     'debug'       => false,
+
+    // 【可替换】商户后台「建议反馈」入口的收件邮箱（所有商户后台共用）。
+    // 默认是原作者邮箱；下载部署或二改时请改成你自己的邮箱，留空则隐藏该入口。
+    'feedback_email' => 'gloriastudio@163.com',
 ];
