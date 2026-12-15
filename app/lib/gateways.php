@@ -12,11 +12,11 @@ function epay_sign(array $params, string $key): string {
   return md5($qs . $key);
 }
 function epay_build_url(string $no, float $amount, string $method, string $title, ?int $mid = null): string {
-  /* 按订单所属商户读配置，绝不使用平台全局 */
+  /* 按订单实际收款归属读配置（平台代收时是平台管理员），绝不使用错误租户的密钥 */
   if ($mid === null) {
-    $q = db()->prepare('SELECT merchant_id FROM orders WHERE no=? LIMIT 1');
+    $q = db()->prepare('SELECT * FROM orders WHERE no=? LIMIT 1');
     $q->execute([$no]); $row = $q->fetch();
-    $mid = $row ? (int)$row['merchant_id'] : 0;
+    $mid = $row ? order_pay_owner_id($row) : 0;
   }
   $cfg = function_exists('mpay_config') ? mpay_config('epay', $mid) : [];
   $type = $method === 'epay_wxpay' ? 'wxpay' : 'alipay';
@@ -57,8 +57,8 @@ function epay_verify(array $p, array $cfg): bool {
 function alipay_build(string $no, float $amount, string $title, ?int $mid = null): string {
   require_once FK_APP . '/app/lib/alipay.sign.php';
   if ($mid === null) {
-    $q = db()->prepare('SELECT merchant_id FROM orders WHERE no=? LIMIT 1');
-    $q->execute([$no]); $r0 = $q->fetch(); $mid = $r0 ? (int)$r0['merchant_id'] : 0;
+    $q = db()->prepare('SELECT * FROM orders WHERE no=? LIMIT 1');
+    $q->execute([$no]); $r0 = $q->fetch(); $mid = $r0 ? order_pay_owner_id($r0) : 0;
   }
   $cfg = function_exists('mpay_config') ? mpay_config('alipay', $mid) : [];
   if (($cfg['mode'] ?? 'qrpay') === 'pagepay') {
@@ -92,8 +92,8 @@ function alipay_build(string $no, float $amount, string $title, ?int $mid = null
 /* ---------- 微信 V2 统一下单（NATIVE 扫码） ---------- */
 function wechat_build(string $no, float $amount, string $title, ?int $mid = null): string {
   if ($mid === null) {
-    $q = db()->prepare('SELECT merchant_id FROM orders WHERE no=? LIMIT 1');
-    $q->execute([$no]); $r0 = $q->fetch(); $mid = $r0 ? (int)$r0['merchant_id'] : 0;
+    $q = db()->prepare('SELECT * FROM orders WHERE no=? LIMIT 1');
+    $q->execute([$no]); $r0 = $q->fetch(); $mid = $r0 ? order_pay_owner_id($r0) : 0;
   }
   $cfg = function_exists('mpay_config') ? mpay_config('wechat', $mid) : [];
   $p = [

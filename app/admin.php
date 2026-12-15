@@ -279,29 +279,61 @@ function admin_cards() {
   view('admin_cards', compact('prods','pid','cards','page','size','total','stockN','soldN'));
 }
 
+/* 后台订单操作授权：
+   - 订单所属商户本人可操作自己的订单；
+   - 平台管理员可操作平台代收订单（collect_mode=1）以及自己的订单；
+   - 平台代收订单的“确认收款并发货”（deliver）只允许平台管理员执行。 */
+function admin_order_by_no(string $no): ?array {
+  if ($no === '') return null;
+  $st = db()->prepare('SELECT * FROM orders WHERE no=? LIMIT 1');
+  $st->execute([$no]);
+  $o = $st->fetch();
+  return $o ?: null;
+}
+function admin_order_action_ok(array $o, bool $forDeliver = false): bool {
+  $me = (int)(merchant()['id'] ?? 0);
+  $owner = (int)($o['merchant_id'] ?? 0) === $me;
+  $collect = (int)($o['collect_mode'] ?? 0) === 1;
+  if (is_super()) return $owner || $collect;
+  if (!$owner) return false;
+  if ($forDeliver && $collect) return false;
+  return true;
+}
+function admin_order_fetch(string $no): ?array {
+  $o = admin_order_by_no($no);
+  return ($o && admin_order_action_ok($o)) ? $o : null;
+}
+
 function admin_orders() {
   $act = get('act');
+  $scope = get('scope');
+  // 平台代收订单列表仅平台管理员可见；非超管即使带 scope 参数也直接拒绝
+  if ($scope === 'platform' && !is_super()) { http_response_code(403); echo '无权限'; exit; }
   if ($act === 'deliver' && $_SERVER['REQUEST_METHOD']==='POST') {
     csrf_check(); $no = post('no'); $note = post('note');
-    [$DW, $DWA] = mid_where();
-    $chk = db()->prepare("SELECT 1 FROM orders WHERE no=? AND $DW"); $chk->execute(array_merge([$no], $DWA));
-    if (!$chk->fetch()) admin_msg(['ok'=>0,'msg'=>'订单不存在或无权操作']);
-    $u = db()->prepare("UPDATE orders SET status=2, result_html=IF(result_html IS NULL OR result_html='',?,CONCAT(result_html,'\n\n',?)), paid_at=IFNULL(paid_at,NOW()) WHERE no=?");
-    $u->execute([$note ?: '店主已手动发货', $note ?: '', $no]);
+    $o = admin_order_by_no($no);
+    if (!$o) admin_msg(['ok'=>0,'msg'=>'订单不存在或无权操作']);
+    $collect = (int)($o['collect_mode'] ?? 0) === 1;
+    // 平台代收订单不能由普通商户自行标记为已付款/已发货，必须由平台管理员确认收款
+    if ($collect && !is_super()) j(['ok'=>0,'msg'=>'平台代收订单需由平台管理员确认收款后发货'], 403);
+    if (!admin_order_action_ok($o, true)) admin_msg(['ok'=>0,'msg'=>'订单不存在或无权操作']);
+    $u = db()->prepare("UPDATE orders SET status=2, paid_verified=1, result_html=IF(result_html IS NULL OR result_html='',?,CONCAT(result_html,'\n\n',?)), paid_at=IFNULL(paid_at,NOW()) WHERE no=?");
+    $__defaultNote = $collect ? '已确认收款并发货' : '店主已手动发货';
+    $u->execute([$note ?: $__defaultNote, $note ?: '', $no]);
     if ($u->rowCount() === 0) { $st = db()->prepare('SELECT status FROM orders WHERE no=?'); $st->execute([$no]);
       if (!$st->fetch()) admin_msg(['ok'=>0,'msg'=>'订单不存在']); else admin_msg(['ok'=>0,'msg'=>'订单已是发货状态']); }
-    admin_msg(['ok'=>1,'msg'=>'已发货']);
+    admin_msg(['ok'=>1,'msg'=> $collect ? '已确认收款并发货' : '已发货']);
   }
   if ($act === 'sync' && $_SERVER['REQUEST_METHOD']==='POST') {
     csrf_check(); $no = post('no');
-    [$W,$WA]=mid_where();
-    $st = db()->prepare("SELECT * FROM orders WHERE no=? AND $W"); $st->execute(array_merge([$no],$WA)); $o = $st->fetch();
+    $o = admin_order_fetch($no);
     if (!$o) admin_msg(['ok'=>0,'msg'=>'订单不存在或无权操作']);
     $before = (int)$o['status'];
     if ($before === 2) admin_msg(['ok'=>1,'msg'=>'该单已发货']);
     if ($before === 3) admin_msg(['ok'=>0,'msg'=>'该单已关闭']);
     pay_poll($o);
-    $st->execute([$no]); $o = $st->fetch();
+    // 重新读取最新状态（原先把带 merchant_id 占位符的语句用单参数重放，会触发绑定参数错误）
+    $st = db()->prepare('SELECT * FROM orders WHERE no=?'); $st->execute([$no]); $o = $st->fetch();
     // 状态语义：0=待支付，1=已付款待补发，2=已发货完成，3=已关闭
     $after = (int)($o['status'] ?? 0);
     if ($after === 2) admin_msg(['ok'=>1,'msg'=>'补单成功，已发货']);
@@ -312,13 +344,18 @@ function admin_orders() {
       admin_msg(['ok'=>1,'msg'=>$msg]);
     }
     if ($after === 3) admin_msg(['ok'=>0,'msg'=>'订单已关闭，未发货；如买家确实已付款，请核实支付记录后手工处理。']);
-    admin_msg(['ok'=>0,'msg'=>'平台未确认支付（当前仍是待支付）。若用户确实已付款，可点「手动发货」直接补。']);
+    $__isPlatformOrder = (int)($o['collect_mode'] ?? 0) === 1;
+    if ($__isPlatformOrder) {
+      $__hint = is_super() ? '若确认已收到买家付款，可点「确认收款并发货」。' : '平台代收订单需由平台管理员确认收款后发货。';
+    } else {
+      $__hint = '若用户确实已付款，可点「手动发货」直接补。';
+    }
+    admin_msg(['ok'=>0,'msg'=>'平台未确认支付（当前仍是待支付）。' . $__hint]);
   }
   /* 重发交付邮件 */
   if ($act === 'mail' && $_SERVER['REQUEST_METHOD']==='POST') {
     csrf_check();
-    [$MW2, $MWA2] = mid_where();
-    $st = db()->prepare("SELECT * FROM orders WHERE no=? AND $MW2"); $st->execute(array_merge([post('no')], $MWA2)); $o = $st->fetch();
+    $o = admin_order_fetch(post('no'));
     if (!$o) admin_msg(['ok'=>0,'msg'=>'订单不存在或无权操作']);
     if ((int)$o['status'] !== 2) admin_msg(['ok'=>0,'msg'=>'该单还没发货完成，无法发送交付邮件']);
     if (trim((string)$o['contact']) === '') admin_msg(['ok'=>0,'msg'=>'该单没有预留邮箱']);
@@ -329,25 +366,45 @@ function admin_orders() {
   }
   /* 补发：已付款但卡密不全的订单 */
   if ($act === 'redeliver' && $_SERVER['REQUEST_METHOD']==='POST') {
-    csrf_check(); [$W,$WA]=mid_where(); $no = post('no');
-    $st = db()->prepare("SELECT 1 FROM orders WHERE no=? AND $W"); $st->execute(array_merge([$no],$WA));
-    if (!$st->fetch()) admin_msg(['ok'=>0,'msg'=>'订单不存在或无权操作']);
+    csrf_check(); $no = post('no');
+    if (!admin_order_fetch($no)) admin_msg(['ok'=>0,'msg'=>'订单不存在或无权操作']);
     admin_msg(faka_redeliver($no));
   }
   if ($act === 'close' && $_SERVER['REQUEST_METHOD']==='POST') {
     csrf_check(); $no = post('no');
-    [$CW2, $CWA2] = mid_where();
-    $chk = db()->prepare("SELECT 1 FROM orders WHERE no=? AND $CW2"); $chk->execute(array_merge([$no], $CWA2));
-    if (!$chk->fetch()) admin_msg(['ok'=>0,'msg'=>'订单不存在或无权操作']);
+    if (!admin_order_fetch($no)) admin_msg(['ok'=>0,'msg'=>'订单不存在或无权操作']);
     db()->prepare("UPDATE orders SET status=3 WHERE no=? AND status=0")->execute([$no]);
     admin_msg(['ok'=>1,'msg'=>'订单已关闭']);
   }
   $stf = get('status'); $kw = get('kw');
+  $page = max(1,(int)get('page',1)); $size=30; $off=($page-1)*$size;
+
+  /* 平台管理员：全站平台代收订单（collect_mode=1） */
+  if ($scope === 'platform') {
+    $where = 'o.collect_mode=1'; $args = [];
+    if ($stf !== '' && $stf !== null) { $where .= ' AND o.status=?'; $args[] = (int)$stf; }
+    if ($kw !== '') {
+      $where .= ' AND (o.no LIKE ? OR o.trade_no LIKE ? OR o.contact LIKE ? OR m.username LIKE ? OR m.shop_name LIKE ?)';
+      $args = array_merge($args, ["%$kw%","%$kw%","%$kw%","%$kw%","%$kw%"]);
+    }
+    $st = db()->prepare("SELECT SQL_CALC_FOUND_ROWS o.*, m.username, m.shop_name, m.slug
+      FROM orders o LEFT JOIN merchants m ON m.id=o.merchant_id
+      WHERE $where ORDER BY o.id DESC LIMIT $size OFFSET $off");
+    $st->execute($args); $orders = $st->fetchAll();
+    $total = (int)db()->query('SELECT FOUND_ROWS() c')->fetch()['c'];
+    $itemsMap = []; $ids = array_column($orders, 'id');
+    if ($ids) {
+      $in = implode(',', array_map('intval', $ids));
+      foreach (db()->query("SELECT * FROM order_items WHERE order_id IN ($in)") as $it) $itemsMap[$it['order_id']][] = $it;
+    }
+    view('admin_orders_platform', compact('orders','page','size','total','stf','kw','itemsMap'));
+    return;
+  }
+
   [$MW,$MWA] = mid_where();
   $where = $MW; $args = $MWA;
   if ($stf !== '' && $stf !== null) { $where .= ' AND status=?'; $args[] = (int)$stf; }
   if ($kw !== '') { $where .= ' AND (no LIKE ? OR trade_no LIKE ? OR contact LIKE ?)'; $args = array_merge($args, ["%$kw%","%$kw%","%$kw%"]); }
-  $page = max(1,(int)get('page',1)); $size=30; $off=($page-1)*$size;
   $st = db()->prepare("SELECT SQL_CALC_FOUND_ROWS * FROM orders WHERE $where ORDER BY id DESC LIMIT $size OFFSET $off");
   $st->execute($args); $orders = $st->fetchAll();
   $total = (int)db()->query('SELECT FOUND_ROWS() c')->fetch()['c'];
@@ -421,6 +478,9 @@ function admin_categories() {
 function admin_settings() {
   if (get('act') === 'chsave' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_check();
+    if (function_exists('channels_platform_locked') && channels_platform_locked()) {
+      j(['ok'=>0,'msg'=>'本店已开启平台统一收款，收款通道由平台管理员统一配置，不能修改。如需自行配置，请联系平台管理员将收款方式切回「商户自收」。'], 403);
+    }
     $raw = (string)($_POST['channels'] ?? '[]');
     $list = json_decode($raw, true);
     if (!is_array($list)) j(['ok'=>0,'msg'=>'数据格式错误']);
@@ -428,13 +488,16 @@ function admin_settings() {
     $issues = channels_audit($list);
     $hard = array_values(array_filter($issues, fn($x) => str_contains($x, '钱会进平台账户') || str_contains($x, '平台密钥') || str_contains($x, '没填') || str_contains($x, '网关地址')));
     if ($hard) j(['ok'=>0,'msg'=>"请修正后再保存：\n" . implode("\n", $hard), 'issues'=>$issues]);
-    channels_save($list);
+    if (!channels_save($list)) j(['ok'=>0,'msg'=>'平台代收商户不能保存收款通道'], 403);
     $n = count(channels_all());
     $warn = $issues ? "（提醒：" . implode('；', $issues) . "）" : '';
     j(['ok'=>1,'msg'=>"已保存 {$n} 条收款通道" . $warn]);
   }
-  if (get('act') === 'chtest' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+  if ((get('act') === 'chtest' || get('act') === 'chtst') && $_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_check();
+    if (function_exists('channels_platform_locked') && channels_platform_locked()) {
+      j(['ok'=>0,'msg'=>'本店已开启平台统一收款，收款通道由平台管理员统一配置，不能测试。'], 403);
+    }
     $n = (int)post('idx');
     $c = channel_get($n);
     if (!$c) j(['ok'=>0,'msg'=>'通道不存在']);
@@ -532,6 +595,24 @@ function admin_settings() {
   }
   if ($_SERVER['REQUEST_METHOD']==='POST') {
     csrf_check();
+    // 平台手续费配置：仅平台管理员可写；0-100，最多两位小数
+    $__pfSave = [];
+    if (is_super()) {
+      if (array_key_exists('platform_fee_pct', $_POST)) {
+        $__pfRaw = trim((string)$_POST['platform_fee_pct']);
+        if ($__pfRaw === '') $__pfRaw = '0';
+        if (!is_numeric($__pfRaw)) j(['ok'=>0,'msg'=>'平台手续费率需为 0-100 的数字']);
+        $__pfPct = (float)$__pfRaw;
+        if (!is_finite($__pfPct)) j(['ok'=>0,'msg'=>'平台手续费率需为 0-100 的数字']);
+        $__pfPct = max(0.0, min(100.0, $__pfPct));
+        $__pfSave['platform_fee_pct'] = number_format(round($__pfPct, 2), 2, '.', '');
+      }
+      if (array_key_exists('platform_fee_side', $_POST)) {
+        $__pfSave['platform_fee_side'] = (post('platform_fee_side') === 'shop') ? 'shop' : 'buyer';
+      }
+    }
+    // 平台代收商户：禁止写入任何收款配置字段（平台管理员账号始终保留）
+    $__payLocked = function_exists('channels_platform_locked') ? channels_platform_locked() : false;
     // 店铺信息存商户自己的记录（每个商户独立前台）
     $mm = merchant();
     if ($mm) {
@@ -546,7 +627,10 @@ function admin_settings() {
     }
     foreach (['shop_footer','shop_contact','shop_wechat','shop_qqgroup','shop_email','buy_tips','shop_anns','index_title','query_open'] as $k)
       if (isset($_POST[$k])) mset_setting($k, post($k));
-    // 支付配置（敏感字段留空 = 保持原值，避免误清空）
+    if (isset($__pfSave['platform_fee_pct'])) set_setting('platform_fee_pct', $__pfSave['platform_fee_pct']);
+    if (isset($__pfSave['platform_fee_side'])) set_setting('platform_fee_side', $__pfSave['platform_fee_side']);
+    // 支付配置（敏感字段留空 = 保持原值，避免误清空）；平台代收商户跳过
+    if (!$__payLocked) {
     $old_epay = mpay_config('epay');
     $keep = function($new, $old) { return ($new === '' && $old !== '') ? $old : $new; };
     mset_setting('pay_epay', json_encode([
@@ -556,6 +640,7 @@ function admin_settings() {
       'use_alipay'=>(int)post('epay_use_alipay',0), 'use_wxpay'=>(int)post('epay_use_wxpay',0),
       'fee_alipay'=>post('epay_fee_alipay',0), 'fee_wxpay'=>post('epay_fee_wxpay',0),
     ]));
+    }
     // 邮件通知配置：仅平台管理员可改（所有商户共用平台发信通道）
     $old_mail = mail_cfg();
     $keepm = function($new, $old) { return ($new === '' && $old !== '') ? $old : $new; };
@@ -572,6 +657,7 @@ function admin_settings() {
       'owner_mail'=>post('mail_owner_mail') ?: $mUser,
     ], JSON_UNESCAPED_UNICODE));
     // 空值回填必须读取「当前商户自己的」Alipay/WeChat 配置，不能回退到平台全局配置
+    if (!$__payLocked) {
     $old_al = mpay_config('alipay');
     mset_setting('pay_alipay', json_encode([
       'enabled'=>(int)post('alipay_enabled',0), 'app_id'=>post('alipay_app_id'),
@@ -589,6 +675,7 @@ function admin_settings() {
       'enabled'=>(int)post('offline_enabled',0), 'account_name'=>post('offline_name'), 'account_no'=>post('offline_no'),
       'bank'=>post('offline_bank'), 'tip'=>post('offline_tip'),
     ]));
+    }
     admin_msg(['ok'=>1,'msg'=>'设置已保存']);
   }
   $s = [];
@@ -841,14 +928,37 @@ function admin_merchants() {
   if (!is_super()) { http_response_code(403); echo '无权限'; exit; }
   $act = get('act');
 
+  /* 切换收款方式：仅平台管理员；平台管理员自身账号不可被切换为平台代收 */
+  if ($act === 'paymode' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    csrf_check();
+    if (!is_super()) admin_msg(['ok'=>0,'msg'=>'仅平台管理员可以修改商户收款方式']);
+    $id = (int)post('id');
+    $mode = post('mode');
+    if (!in_array($mode, ['merchant', 'platform'], true)) admin_msg(['ok'=>0,'msg'=>'收款方式不正确']);
+    if ($id <= 0) admin_msg(['ok'=>0,'msg'=>'商户不存在']);
+    $st = db()->prepare('SELECT id, is_admin, username FROM merchants WHERE id=?');
+    $st->execute([$id]); $row = $st->fetch();
+    if (!$row) admin_msg(['ok'=>0,'msg'=>'商户不存在']);
+    if ((int)$row['is_admin'] === 1) {
+      admin_msg(['ok'=>0,'msg'=>'平台管理员账号不能切换为平台代收；平台管理员始终自行配置收款']);
+    }
+    if ($id === (int)(merchant()['id'] ?? 0)) admin_msg(['ok'=>0,'msg'=>'不能修改自己的收款方式']);
+    db()->prepare('UPDATE merchants SET pay_mode=? WHERE id=? AND is_admin=0')->execute([$mode, $id]);
+    admin_msg(['ok'=>1,'msg'=> $mode === 'platform'
+      ? '已切换为平台代收：该商户使用平台管理员收款通道，按平台手续费结算，且不能自行修改支付配置。'
+      : '已恢复商户自收：该商户可自行配置收款通道；历史平台代收订单与余额不受影响。']);
+  }
+
   if ($act === 'toggle' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_check();
     $id = (int)post('id');
     $me = (int)(merchant()['id'] ?? 0);
     if ($id === $me) admin_msg(['ok'=>0,'msg'=>'不能停用自己']);
-    $st = db()->prepare('SELECT status FROM merchants WHERE id=?'); $st->execute([$id]);
+    $st = db()->prepare('SELECT status, is_admin FROM merchants WHERE id=?'); $st->execute([$id]);
     $row = $st->fetch();
     if (!$row) admin_msg(['ok'=>0,'msg'=>'商户不存在']);
+    // 平台管理员账号是平台收款通道的所有者；停用后平台代收订单将无法使用其收款配置
+    if ((int)($row['is_admin'] ?? 0) === 1) admin_msg(['ok'=>0,'msg'=>'平台管理员账号不能停用（平台代收依赖该账号的收款配置）']);
     $new = ((int)$row['status'] === 1) ? 0 : 1;
     db()->prepare('UPDATE merchants SET status=? WHERE id=?')->execute([$new, $id]);
     admin_msg(['ok'=>1,'msg'=>$new ? '已启用该商户' : '已停用该商户（其店铺与后台将无法访问）']);
@@ -866,6 +976,10 @@ function admin_merchants() {
     csrf_check();
     $id = (int)post('id');
     if ($id === (int)(merchant()['id'] ?? 0)) admin_msg(['ok'=>0,'msg'=>'不能删除自己']);
+    $st = db()->prepare('SELECT is_admin FROM merchants WHERE id=?'); $st->execute([$id]);
+    $mrow = $st->fetch();
+    if (!$mrow) admin_msg(['ok'=>0,'msg'=>'商户不存在']);
+    if ((int)($mrow['is_admin'] ?? 0) === 1) admin_msg(['ok'=>0,'msg'=>'平台管理员账号不能删除（平台代收依赖该账号的收款配置）']);
     $np = (int)(function () use ($id) {
       $st = db()->prepare('SELECT COUNT(*) c FROM products WHERE merchant_id=?'); $st->execute([$id]);
       return $st->fetch()['c'];

@@ -1,10 +1,10 @@
 <?php
-/* 梦璃发卡网 - 核心引导 | 作者：眠梦 */
+/* 发卡网源码（原梦璃发卡网）- 核心引导 | 作者：眠梦 */
 error_reporting(E_ALL & ~E_DEPRECATED);
 ini_set('display_errors','0');
 
 define('FK_APP', dirname(__DIR__));
-define('FK_VERSION', '1.1.0');
+define('FK_VERSION', '1.0.3');
 
 /* ------------------------------------------------------------
  * 本地配置：复制 app/config.example.php 为 app/config.local.php
@@ -158,29 +158,43 @@ function available_pay_methods(array $shop): array {
     return [];
   }
 
-  // 新的多通道体系优先（每商户独立配置）
+  /* 平台统一收款：被平台管理员选中的商户，买家付款时使用平台管理员的收款通道；
+     未选中的商户继续使用自己的收款配置。 */
+  $__payOwner = $__pmid;
+  if (function_exists('payment_owner_for_merchant')) {
+    $__payOwner = payment_owner_for_merchant($__pmid);
+    if ($__payOwner <= 0) return [];
+    if ($__payOwner !== $__pmid) {
+      $__oq = db()->prepare('SELECT status FROM merchants WHERE id=?');
+      $__oq->execute([$__payOwner]);
+      $__om = $__oq->fetch();
+      if (!$__om || (int)$__om['status'] !== 1) return [];
+    }
+  }
+
+  // 新的多通道体系优先（每商户独立配置；平台代收时使用平台管理员的通道）
   if (function_exists('channels_methods')) {
-    foreach (channels_methods($__pmid) as $k => $v) {
+    foreach (channels_methods($__payOwner) as $k => $v) {
       $list[$k] = ['name'=>$v['name'], 'icon'=>$v['icon'], 'fee'=>$v['fee']];
     }
     if ($list) {
-      $of = function_exists('mpay_config') ? mpay_config('offline', $__pmid) : [];
+      $of = function_exists('mpay_config') ? mpay_config('offline', $__payOwner) : [];
       if (!empty($of['enabled'])) $list['offline'] = ['name'=>'线下/转账汇款','icon'=>'bank','fee'=>0];
       return $list;
     }
   }
 
-  // 老版单通道配置：仅当商户自己配了才用（mpay_config 已做隔离）
-  $ep = function_exists('mpay_config') ? mpay_config('epay', $__pmid) : [];
+  // 老版单通道配置：仅当收款归属商户自己配了才用（mpay_config 已做隔离）
+  $ep = function_exists('mpay_config') ? mpay_config('epay', $__payOwner) : [];
   if (!empty($ep['enabled']) && !empty($ep['api']) && !empty($ep['pid']) && !empty($ep['key'])) {
     if (!empty($ep['use_alipay'])) $list['epay_alipay'] = ['name'=>'支付宝（快捷）','icon'=>'alipay','fee'=>(float)($ep['fee_alipay']??0)];
     if (!empty($ep['use_wxpay']))  $list['epay_wxpay']  = ['name'=>'微信支付（快捷）','icon'=>'wechat','fee'=>(float)($ep['fee_wxpay']??0)];
   }
-  $al = function_exists('mpay_config') ? mpay_config('alipay', $__pmid) : [];
+  $al = function_exists('mpay_config') ? mpay_config('alipay', $__payOwner) : [];
   if (!empty($al['enabled']) && !empty($al['app_id']) && !empty($al['private_key'])) $list['alipay'] = ['name'=>'支付宝','icon'=>'alipay','fee'=>(float)($al['fee']??0)];
-  $wx = function_exists('mpay_config') ? mpay_config('wechat', $__pmid) : [];
+  $wx = function_exists('mpay_config') ? mpay_config('wechat', $__payOwner) : [];
   if (!empty($wx['enabled']) && !empty($wx['mch_id']) && !empty($wx['api_key'])) $list['wechat'] = ['name'=>'微信支付','icon'=>'wechat','fee'=>(float)($wx['fee']??0)];
-  $of = function_exists('mpay_config') ? mpay_config('offline', $__pmid) : [];
+  $of = function_exists('mpay_config') ? mpay_config('offline', $__payOwner) : [];
   if (!empty($of['enabled'])) $list['offline'] = ['name'=>'线下/转账汇款','icon'=>'bank','fee'=>0];
   return $list;
 }

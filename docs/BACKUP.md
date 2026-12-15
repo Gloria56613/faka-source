@@ -1,6 +1,6 @@
-# faka — Backup and Restore Guide
+# 发卡网源码 (faka-source) — Backup and Restore Guide
 
-**Author: 眠梦** · Companion to [`docs/DEPLOY.md`](DEPLOY.md).
+**Author: 眠梦** · **Repo: [Gloria56613/faka-source](https://github.com/Gloria56613/faka-source)** · **Current release: 1.0.3** (requires deployment testing; see [`CHANGELOG.md`](../CHANGELOG.md) and [`docs/PLATFORM_COLLECTION.md`](PLATFORM_COLLECTION.md)) · Companion to [`docs/DEPLOY.md`](DEPLOY.md).
 
 A safe default is: **daily** backup of the database plus `data/uploads` and `data/music`, kept for **14 days**, with a weekly copy copied off-host and encrypted. Test a restore regularly — a backup you have never restored is only a hope.
 
@@ -145,6 +145,8 @@ Directory/file permissions should be `drwx------` on `BACKUP_DIR` and `-rw------
 ## 5. Restore
 
 Restores overwrite data. Do it on staging first; for production, plan a short maintenance window and stop writes (at minimum stop the app cron and ask users not to order; ideally put the site in maintenance / stop PHP-FPM writes). The database dump contains `DROP TABLE` + `CREATE TABLE` + `INSERT` for the tables it includes.
+
+**Version compatibility (1.0.3):** back up immediately before running `migrations/1.0.3.sql` — it adds columns/indexes and changes `withdraws.mode`, and there is no down-migration. A dump created on 1.0.2 lacks the 1.0.3 columns/indexes: if you restore it while running 1.0.3 code, run `migrations/1.0.3.sql` once afterwards. A dump created on 1.0.3 already has them — do not run the migration again after restoring it. Keep code and database versions matched when rolling back. Platform-collection balances, fees and withdrawal requests are stored in `merchants`, `orders`, `withdraws` and `settings` and are included in the DB dump; no separate files are needed. See [`docs/DEPLOY.md`](DEPLOY.md) §0.
 
 1. **Choose the files** (newest is not always best — pick the last known-good pair):
    ```bash

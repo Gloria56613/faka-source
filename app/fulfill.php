@@ -80,14 +80,14 @@ function faka_fulfill(string $no, string $trade_no = ''): bool {
 
   if ($short) {
     // 钱已到账但货不全：落「已付款待补发」，绝不停在待支付（否则用户重复付款会被平台拒）
-    db()->prepare("UPDATE orders SET status=1, trade_no=?, paid_at=IFNULL(paid_at,NOW()), result_html=? WHERE id=?")
+    db()->prepare("UPDATE orders SET status=1, paid_verified=1, trade_no=?, paid_at=IFNULL(paid_at,NOW()), result_html=? WHERE id=?")
       ->execute([$tn, "【已付款 · 库存不足待补发】缺货：" . implode('；', $short) . "\n店主补货后会自动补发，也可联系店主。", $o['id']]);
     db()->commit();
     return false;
   }
 
   $result = trim($body) ?: '支付成功，等待店主处理。';
-  db()->prepare("UPDATE orders SET status=2, trade_no=?, result_html=?, paid_at=IFNULL(paid_at,NOW()) WHERE id=?")
+  db()->prepare("UPDATE orders SET status=2, paid_verified=1, trade_no=?, result_html=?, paid_at=IFNULL(paid_at,NOW()) WHERE id=?")
     ->execute([$tn, $result, $o['id']]);
   db()->commit();
 

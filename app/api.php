@@ -23,9 +23,17 @@ function api_route(array $seg) {
     $sq = db()->prepare('SELECT COUNT(*) c FROM cards WHERE product_id=? AND merchant_id=? AND status=0');
     $sq->execute([$pid, (int)$p['merchant_id']]);
     $stock = (int)($sq->fetch()['c'] ?? 0);
-    j(['ok'=>1,'sub'=>money($sub),'discount'=>money($discount),'payable'=>money(max(0,$sub-$discount)),'coupon_name'=>$cname,
+    $goods = max(0, round($sub - $discount, 2));
+    $collectMode = function_exists('merchant_uses_platform_collect') && merchant_uses_platform_collect((int)$p['merchant_id']);
+    $pfCfg = function_exists('platform_fee_cfg') ? platform_fee_cfg() : ['pct' => 0.0, 'side' => 'buyer'];
+    $platformFee = $collectMode ? round($goods * $pfCfg['pct'] / 100, 2) : 0.0;
+    j(['ok'=>1,'sub'=>money($sub),'discount'=>money($discount),'payable'=>money($goods),'coupon_name'=>$cname,
        'stock'=>$stock,
-       'fee_mode'=>$p['fee_mode']]);
+       'fee_mode'=>$p['fee_mode'],
+       'collect_mode'=>$collectMode ? 1 : 0,
+       'platform_fee'=>money($platformFee),
+       'platform_fee_pct'=>(float)$pfCfg['pct'],
+       'platform_fee_side'=>$collectMode ? $pfCfg['side'] : 'buyer']);
   }
   if ($a === 'paymethods') {
     $shopSlug = get('shop');

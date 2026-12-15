@@ -1,5 +1,6 @@
--- 梦璃发卡网 · 数据库结构（MySQL 8.0+）
+-- 发卡网源码 · 数据库结构（MySQL 8.0+，对应应用版本 1.0.3）
 -- 不包含任何演示/真实数据；首次部署后访问 /register 创建第一位平台管理员。
+-- 已有站点升级到 1.0.3 请执行 migrations/1.0.3.sql，不要删除旧表。
 CREATE TABLE `ann_reads` (
   `id` int NOT NULL AUTO_INCREMENT,
   `ann_id` int NOT NULL,
@@ -143,6 +144,8 @@ CREATE TABLE `merchants` (
   `notice` text,
   `status` tinyint DEFAULT '1',
   `is_admin` tinyint DEFAULT '0',
+  -- 收款方式：merchant=商户自行配置收款；platform=平台统一收款（仅平台管理员可切换）
+  `pay_mode` enum('merchant','platform') NOT NULL DEFAULT 'merchant',
   `reg_ip` varchar(64) DEFAULT '',
   `last_login` datetime DEFAULT NULL,
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
@@ -182,13 +185,20 @@ CREATE TABLE `orders` (
   `mail_sent` tinyint DEFAULT '0',
   `notified_mail` tinyint DEFAULT '0',
   `merchant_id` int NOT NULL DEFAULT '0',
+  -- 平台统一收款快照：下单时确定，之后切换商户收款方式不会影响历史订单
+  `collect_mode` tinyint NOT NULL DEFAULT '0',          -- 0=商户自收 1=平台代收
+  `pay_owner_id` int NOT NULL DEFAULT '0',              -- 实际收款通道所属商户（平台代收时为平台管理员）
+  `platform_fee` decimal(10,2) NOT NULL DEFAULT '0.00', -- 平台手续费（平台留存）
+  `settle_amount` decimal(10,2) NOT NULL DEFAULT '0.00',-- 应结算给商户的金额（仅平台代收订单）
+  `paid_verified` tinyint NOT NULL DEFAULT 0,           -- 1=已由支付回调/平台管理员确认收款；平台余额只统计此类订单
   PRIMARY KEY (`id`),
   UNIQUE KEY `no` (`no`),
   KEY `idx_s` (`status`),
   KEY `idx_t` (`trade_no`),
   KEY `idx_mid` (`merchant_id`),
   KEY `idx_mid_status_paid` (`merchant_id`,`status`,`paid_at`),
-  KEY `idx_status_created` (`status`,`created_at`)
+  KEY `idx_status_created` (`status`,`created_at`),
+  KEY `idx_mid_collect_status` (`merchant_id`,`collect_mode`,`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE TABLE `products` (
   `id` int NOT NULL AUTO_INCREMENT,
@@ -235,7 +245,8 @@ CREATE TABLE `withdraws` (
   `account` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `name` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `remark` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT '',
-  `mode` enum('auto','manual') COLLATE utf8mb4_unicode_ci DEFAULT 'manual',
+  -- auto=平台管理员自动代付；manual=商户自收台账；platform=平台代收余额提现申请
+  `mode` enum('auto','manual','platform') COLLATE utf8mb4_unicode_ci DEFAULT 'manual',
   `biz_no` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT '',
   `status` tinyint DEFAULT '0',
   `err` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT '',
@@ -243,5 +254,6 @@ CREATE TABLE `withdraws` (
   `done_at` datetime DEFAULT NULL,
   `merchant_id` int NOT NULL DEFAULT '0',
   PRIMARY KEY (`id`),
-  UNIQUE KEY `out_biz_no` (`out_biz_no`)
+  UNIQUE KEY `out_biz_no` (`out_biz_no`),
+  KEY `idx_mid_mode_status` (`merchant_id`,`mode`,`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

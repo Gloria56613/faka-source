@@ -1,5 +1,15 @@
 <?php require __DIR__ . '/_admin.php'; admin_header('收款配置教程', 'guide'); ?>
 
+<?php if (function_exists('merchant_uses_platform_collect') && merchant_uses_platform_collect((int)(merchant()['id'] ?? 0))): ?>
+<div class="panel" style="margin-bottom:16px;border-left:4px solid #12b76a;background:linear-gradient(135deg,#f2fdf7,#fff)">
+  <h2>✅ 你的店铺已开启平台统一收款</h2>
+  <div style="font-size:13.5px;line-height:2;color:#065f46">
+    买家付款使用<b>平台管理员的收款通道</b>，你不需要、也不能自行配置下面的收款通道；本页教程主要供「商户自收」店铺参考。<br>
+    平台按当前手续费率结算后计入你的余额，请到 <a href="/admin/withdraws" style="color:var(--c1);font-weight:700">余额与提现</a> 提交提现申请。
+  </div>
+</div>
+<?php endif; ?>
+
 <div class="panel" style="margin-bottom:16px">
   <h2>📖 收款配置完整教程</h2>
   <div class="hint" style="line-height:2">

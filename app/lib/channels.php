@@ -153,9 +153,22 @@ function channel_url_ok(string $url): bool {
   return true;
 }
 
-/* 保存通道 */
-function channels_save(array $list): void {
+/* 平台代收商户的收款配置锁：
+   平台代收商户使用平台管理员收款通道，不能自行保存/测试收款通道；
+   平台管理员自有账号始终保留访问权（即使数据异常也不锁）。 */
+function channels_platform_locked(?int $mid = null): bool {
+  $mid = $mid !== null ? (int)$mid : (function_exists('mid_new') ? (int)mid_new() : 0);
+  if ($mid <= 0) return false;
+  if (!function_exists('merchant_uses_platform_collect') || !merchant_uses_platform_collect($mid)) return false;
+  if (function_exists('is_super') && is_super() && function_exists('platform_owner_id')
+      && $mid === (int)platform_owner_id()) return false;
+  return true;
+}
+
+/* 保存通道；返回 false 表示平台代收商户被锁定，未保存 */
+function channels_save(array $list): bool {
   $mid = function_exists('mid_new') ? mid_new() : 0;
+  if (channels_platform_locked($mid)) return false;
   $clean = [];
   foreach ($list as $c) {
     if (!is_array($c)) continue;
@@ -184,6 +197,7 @@ function channels_save(array $list): void {
   $st->execute(['m' . $mid . '_pay_channels', $j]);
   // 平台管理员同时写全局默认
   if (function_exists('is_super') && is_super()) set_setting('pay_channels', $j);
+  return true;
 }
 
 /* 把「通道列表」摊平成可选项：pay_ch{n}_alipay / pay_ch{n}_wxpay */

@@ -120,45 +120,52 @@ function pay_create() {
   }
   $payable = max(0, round($sub - $discount, 2));
 
-  /* 订单归属商户：商品所属商户，不依赖上下文 */
+  /* 订单归属商户：商品所属商户，不依赖上下文。
+     平台统一收款（merchant.pay_mode=platform）时，收款通道归属平台管理员，
+     下单时把收款归属与手续费快照写入订单，后续切换收款方式不影响历史订单。 */
   $__orderMid = (int)($p['merchant_id'] ?? 0) ?: shop_mid();
+  $__collectMode = function_exists('merchant_uses_platform_collect') && merchant_uses_platform_collect($__orderMid);
+  $__payOwner = function_exists('payment_owner_for_merchant') ? payment_owner_for_merchant($__orderMid) : $__orderMid;
+  if ($__payOwner <= 0) $__payOwner = $__orderMid;
 
   $pays = available_pay_methods($p);
 
   /* ===== 资金安全双重校验 =====
-     即使前面的逻辑有漏，这里也绝不放行未配置商户；
-     直接按商户读取其收款配置，兼容多通道 / 旧版易支付 / 官方支付宝 / 官方微信 / 线下转账。 */
+     即使前面的逻辑有漏，这里也绝不放行未配置商户/平台；
+     按订单实际收款归属（商户自己或平台管理员）读取配置。 */
   if (!$pays) {
     j(['ok'=>0, 'msg'=>'该商户未配置收款信息，请联系商家配置后重试', 'no_channels'=>1]);
   }
   $__hasCh = false;
   if (preg_match('/^ch(\d+)_(alipay|wxpay)$/', $method, $__mch)) {
-    $__ch = channel_get((int)$__mch[1], $__orderMid);
+    $__ch = channel_get((int)$__mch[1], $__payOwner);
     $__hasCh = $__ch && !empty($__ch['enabled']) && !empty($__ch[$__mch[2] === 'wxpay' ? 'use_wxpay' : 'use_alipay']);
   } elseif ($method === 'epay_alipay' || $method === 'epay_wxpay') {
-    $__ep = mpay_config('epay', $__orderMid);
+    $__ep = mpay_config('epay', $__payOwner);
     $__hasCh = !empty($__ep['enabled']) && !empty($__ep['api']) && !empty($__ep['pid']) && !empty($__ep['key'])
       && !empty($__ep[$method === 'epay_wxpay' ? 'use_wxpay' : 'use_alipay']);
   } elseif ($method === 'alipay') {
-    $__al = mpay_config('alipay', $__orderMid);
+    $__al = mpay_config('alipay', $__payOwner);
     $__hasCh = !empty($__al['enabled']) && !empty($__al['app_id']) && !empty($__al['private_key']);
   } elseif ($method === 'wechat') {
-    $__wx = mpay_config('wechat', $__orderMid);
+    $__wx = mpay_config('wechat', $__payOwner);
     $__hasCh = !empty($__wx['enabled']) && !empty($__wx['mch_id']) && !empty($__wx['api_key']);
   } elseif ($method === 'offline') {
-    $__of = mpay_config('offline', $__orderMid);
+    $__of = mpay_config('offline', $__payOwner);
     $__hasCh = !empty($__of['enabled']);
   }
   if (!$__hasCh) {
-    error_log('[pay] BLOCK order-create: mid=' . $__orderMid . ' method=' . $method . ' has no own config');
+    error_log('[pay] BLOCK order-create: mid=' . $__orderMid . ' owner=' . $__payOwner . ' method=' . $method . ' has no config');
     j(['ok'=>0, 'msg'=>'该商户未配置收款信息，请联系商家配置后重试', 'no_channels'=>1]);
   }
 
   if (!isset($pays[$method])) j(['ok'=>0,'msg'=>'请选择支付方式']);
   $feePct = (float)$pays[$method]['fee'];
-  $fee = round($payable * $feePct / 100, 2);
-  $amount = ($p['fee_mode'] === 'buyer') ? round($payable + $fee, 2) : $payable;
-  if ($amount <= 0) $amount = 0.01;
+  $pricing = payment_pricing((float)$payable, (string)$p['fee_mode'], $feePct, $__collectMode);
+  $fee = $pricing['gateway_fee'];
+  $platformFee = $pricing['platform_fee'];
+  $settleAmount = $pricing['settle_amount'];
+  $amount = $pricing['amount'];
 
   $ip = $_SERVER['REMOTE_ADDR'] ?? '';
   // 复用未支付旧单：防止反复点「确认支付」重复拉起网关（平台会回 [ORDERPAID]）
@@ -168,11 +175,13 @@ function pay_create() {
       WHERE o.status=0 AND o.created_at > NOW() - INTERVAL 30 MINUTE
         AND oi.product_id=? AND oi.qty=? AND o.created_ip=? AND o.pay_method=? AND o.amount=?
         AND o.contact=? AND o.merchant_id=?
+        AND o.collect_mode=? AND o.pay_owner_id=? AND o.platform_fee=? AND o.settle_amount=?
       ORDER BY o.id DESC LIMIT 1");
-    $rq->execute([$p['id'], $qty, $ip, $method, $amount, $contact, $__orderMid]);
+    $rq->execute([$p['id'], $qty, $ip, $method, $amount, $contact, $__orderMid,
+      $__collectMode ? 1 : 0, $__payOwner, $platformFee, $settleAmount]);
     if ($old = $rq->fetch()) {
       fk_order_access_grant((string)$old['no']);
-      $url = pay_launch($old['no'], (float)$old['amount'], $method, $p['title'], $__orderMid ?? null);
+      $url = pay_launch($old['no'], (float)$old['amount'], $method, $p['title'], order_pay_owner_id($old));
       j(['ok'=>1,'no'=>$old['no'],'amount'=>money((float)$old['amount']),'redirect'=>$url,'reused'=>1]);
     }
   }
@@ -185,8 +194,8 @@ function pay_create() {
     $no = pay_gen_order_no();
     try {
       db()->beginTransaction();
-      db()->prepare('INSERT INTO orders(merchant_id,no,query_pw,amount,discount,fee,pay_method,status,contact,coupon_code,created_ip) VALUES(?,?,?,?,?,?,?,0,?,?,?)')
-        ->execute([$__orderMid, $no, $hashPw, $amount, $discount, $fee, $method, $contact, $couponCode, $ip]);
+      db()->prepare('INSERT INTO orders(merchant_id,collect_mode,pay_owner_id,no,query_pw,amount,discount,fee,platform_fee,settle_amount,pay_method,status,contact,coupon_code,created_ip) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)')
+        ->execute([$__orderMid, $__collectMode ? 1 : 0, $__payOwner, $no, $hashPw, $amount, $discount, $fee, $platformFee, $settleAmount, $method, $contact, $couponCode, $ip]);
       $oid = (int)db()->lastInsertId();
       db()->prepare('INSERT INTO order_items(order_id,product_id,title,qty,price) VALUES(?,?,?,?,?)')->execute([$oid,$p['id'],$p['title'],$qty,$p['price']]);
       // 优惠券与订单创建同一事务原子扣减；库存不足则整单回滚，避免超发或失败单占用券
@@ -212,18 +221,18 @@ function pay_create() {
   }
   fk_order_access_grant($no);
 
-  // 分发到具体通道
-  $url = pay_launch($no, $amount, $method, $p['title'], $__orderMid);
+  // 分发到具体通道（使用订单的收款归属）
+  $url = pay_launch($no, $amount, $method, $p['title'], $__payOwner);
   j(['ok'=>1,'no'=>$no,'amount'=>money($amount),'redirect'=>$url]);
 }
 
 /* 返回跳转 URL / 二维码内容 */
 function pay_launch(string $no, float $amount, string $method, string $title, ?int $mid = null): string {
-  /* 按订单所属商户取通道，避免用错别人家的密钥 */
+  /* 按订单的收款归属取通道（平台代收时是平台管理员），避免用错别人家的密钥 */
   if ($mid === null) {
-    $q = db()->prepare('SELECT merchant_id FROM orders WHERE no=? LIMIT 1');
+    $q = db()->prepare('SELECT * FROM orders WHERE no=? LIMIT 1');
     $q->execute([$no]); $row = $q->fetch();
-    $mid = $row ? (int)$row['merchant_id'] : 0;
+    $mid = $row ? order_pay_owner_id($row) : 0;
   }
   // 多通道路由：ch{序号}_{alipay|wxpay}
   if (preg_match('/^ch(\d+)_(alipay|wxpay)$/', $method, $mch)) {
@@ -248,9 +257,9 @@ function pay_launch(string $no, float $amount, string $method, string $title, ?i
     return ch_epay_build($c, $no, $amount, $type, $title);
   }
   switch ($method) {
-    case 'epay_alipay': case 'epay_wxpay': return epay_build_url($no, $amount, $method, $title);
-    case 'alipay':  return alipay_build($no, $amount, $title);
-    case 'wechat':  return wechat_build($no, $amount, $title);
+    case 'epay_alipay': case 'epay_wxpay': return epay_build_url($no, $amount, $method, $title, $mid);
+    case 'alipay':  return alipay_build($no, $amount, $title, $mid);
+    case 'wechat':  return wechat_build($no, $amount, $title, $mid);
     case 'offline':
       $of = function_exists('mpay_config') ? mpay_config('offline', $mid) : [];
       $info = offline_pay_info($of, $no, $amount);
@@ -284,7 +293,8 @@ function pay_notify() {
     $st = db()->prepare('SELECT * FROM orders WHERE no=?'); $st->execute([$no]); $o = $st->fetch();
     if (!$o) { error_log('[pay] xunhupay notify order not found ' . $no); exit('fail'); }
     $matched = null;
-    foreach (channels_all((int)$o['merchant_id']) as $c) {
+    $__xhOwner = order_pay_owner_id($o);
+    foreach (channels_all($__xhOwner) as $c) {
       if ($c['kind'] === 'xunhupay' && xunhupay_verify($p, $c)) { $matched = $c; break; }
     }
     if (!$matched) { error_log('[pay] xunhupay sign fail: ' . $no); exit('fail'); }
@@ -308,9 +318,9 @@ function pay_notify() {
     if ($no === '') { error_log('[pay] alipay notify missing out_trade_no'); exit('fail'); }
     $st = db()->prepare('SELECT * FROM orders WHERE no=?'); $st->execute([$no]); $o = $st->fetch();
     if (!$o) { error_log('[pay] alipay notify order not found ' . $no); exit('fail'); }
-    $__acfg = mpay_config('alipay', (int)$o['merchant_id']);
+    $__acfg = mpay_config('alipay', order_pay_owner_id($o));
     if (empty($__acfg['app_id']) || empty($__acfg['public_key'])) {
-      error_log('[pay] alipay notify: merchant ' . (int)$o['merchant_id'] . ' has no config'); exit('fail');
+      error_log('[pay] alipay notify: pay owner ' . order_pay_owner_id($o) . ' has no config'); exit('fail');
     }
     if (!alipay_verify_notify($p, $__acfg)) { error_log('[pay] alipay sign fail ' . $no); exit('fail'); }
     if (empty($p['app_id']) || (string)$p['app_id'] !== (string)$__acfg['app_id']) {
@@ -334,9 +344,9 @@ function pay_notify() {
     if ($no === '') { error_log('[pay] wx notify missing out_trade_no'); exit($failXml); }
     $st = db()->prepare('SELECT * FROM orders WHERE no=?'); $st->execute([$no]); $o = $st->fetch();
     if (!$o) { error_log('[pay] wx notify order not found ' . $no); exit($failXml); }
-    $__wcfg2 = mpay_config('wechat', (int)$o['merchant_id']);
+    $__wcfg2 = mpay_config('wechat', order_pay_owner_id($o));
     if (empty($__wcfg2['mch_id']) || empty($__wcfg2['api_key'])) {
-      error_log('[pay] wx notify: merchant ' . (int)$o['merchant_id'] . ' no config'); exit($failXml);
+      error_log('[pay] wx notify: pay owner ' . order_pay_owner_id($o) . ' no config'); exit($failXml);
     }
     if (!wechat_verify($d, $__wcfg2)) { error_log('[pay] wx sign fail: ' . $no); exit($failXml); }
     if (($d['return_code'] ?? '') !== 'SUCCESS') { error_log('[pay] wx return_code not SUCCESS: ' . $no); exit($failXml); }
@@ -363,39 +373,40 @@ function pay_notify() {
        绝不允许回退平台全局配置，否则未配置的商户也能被回调发货 */
     $verified = false;
     $noGuess = (string)($p['out_trade_no'] ?? '');
-    $orderMid = -1;
+    $orderOwner = -1;
     $guessRow = null;
     if ($noGuess !== '') {
-      $q = db()->prepare('SELECT merchant_id FROM orders WHERE no=? LIMIT 1'); $q->execute([$noGuess]);
+      $q = db()->prepare('SELECT * FROM orders WHERE no=? LIMIT 1'); $q->execute([$noGuess]);
       $guessRow = $q->fetch();
-    } elseif (!empty($p['trade_no'])) { // 个别版本只回 trade_no，先反查订单再按该商户验签
-      $q = db()->prepare('SELECT merchant_id, no FROM orders WHERE trade_no=? LIMIT 1'); $q->execute([(string)$p['trade_no']]);
+    } elseif (!empty($p['trade_no'])) { // 个别版本只回 trade_no，先反查订单再按该订单收款归属验签
+      $q = db()->prepare('SELECT * FROM orders WHERE trade_no=? LIMIT 1'); $q->execute([(string)$p['trade_no']]);
       $guessRow = $q->fetch();
       if ($guessRow) $noGuess = (string)$guessRow['no'];
     }
     if ($guessRow) {
-      $orderMid = (int)$guessRow['merchant_id'];
-      // ① 商户自己的多通道配置
-      foreach (channels_all($orderMid) as $c) {
+      /* 平台代收订单的收款配置属于平台管理员，而不是订单所属商户；按快照的 pay_owner_id 验签。 */
+      $orderOwner = order_pay_owner_id($guessRow);
+      // ① 收款归属方的多通道配置
+      foreach (channels_all($orderOwner) as $c) {
         if (!in_array($c['kind'], ['epay','epayv2'], true)) continue;
         if ((string)$c['pid'] !== (string)($p['pid'] ?? '')) continue;
         if (epay_verify($p, ['key'=>$c['key'], 'pubkey'=>$c['pubkey']])) { $verified = true; break; }
       }
-      // ② 商户自己的老版单通道配置（同样禁止全局回退）
+      // ② 收款归属方的老版单通道配置（同样禁止全局回退）
       if (!$verified) {
-        $legacy = function_exists('mpay_config') ? mpay_config('epay', $orderMid) : [];
+        $legacy = function_exists('mpay_config') ? mpay_config('epay', $orderOwner) : [];
         if (!empty($legacy['enabled']) && !empty($legacy['key'])
             && (string)$legacy['pid'] === (string)($p['pid'] ?? '')
             && epay_verify($p, $legacy)) {
           $verified = true;
-          error_log('[pay] legacy epay verify ok order=' . $noGuess . ' mid=' . $orderMid);
+          error_log('[pay] legacy epay verify ok order=' . $noGuess . ' owner=' . $orderOwner);
         }
       }
-      // ③ 该商户没有任何收款配置 → 直接拒绝（绝不回落平台）
+      // ③ 该收款归属方没有任何收款配置 → 直接拒绝
       if (!$verified) {
-        $hasAny = channels_all($orderMid) || (function_exists('mpay_config') && mpay_config('epay', $orderMid));
+        $hasAny = channels_all($orderOwner) || (function_exists('mpay_config') && mpay_config('epay', $orderOwner));
         if (!$hasAny) {
-          error_log('[pay] REJECT: merchant ' . $orderMid . ' has NO payment config, order=' . $noGuess);
+          error_log('[pay] REJECT: pay owner ' . $orderOwner . ' has NO payment config, order=' . $noGuess);
           exit('fail');
         }
       }
@@ -418,8 +429,8 @@ function pay_notify() {
     if ($no === '') { error_log('[pay] epay notify missing out_trade_no'); exit('fail'); }
     $st = db()->prepare('SELECT * FROM orders WHERE no=?'); $st->execute([$no]); $o = $st->fetch();
     if (!$o) { error_log('[pay] epay notify order not found ' . $no); exit('fail'); }
-    if ($orderMid > 0 && (int)$o['merchant_id'] !== $orderMid) {
-      error_log('[pay] epay merchant mismatch order=' . $no); exit('fail');
+    if ($orderOwner > 0 && order_pay_owner_id($o) !== $orderOwner) {
+      error_log('[pay] epay pay-owner mismatch order=' . $no); exit('fail');
     }
     if (!pay_amount_matches($p['money'] ?? null, (float)$o['amount'])) {
       error_log('[pay] epay amount mismatch order=' . $no . ' got=' . (string)($p['money'] ?? '')); exit('fail');
@@ -483,7 +494,7 @@ function pay_settle_verified(string $no, string $trade_no = ''): bool {
         if ($lo && (int)$lo['status'] === 3) {
           $tn = $trade_no !== '' ? $trade_no : (string)($lo['trade_no'] ?? '');
           $note = '【支付晚到】订单关闭后收到已验签的支付通知，已重新入账，正在补发/发货，请店主核对处理。';
-          db()->prepare("UPDATE orders SET status=1, trade_no=?, paid_at=IFNULL(paid_at,NOW()), result_html=?, closed_reason=CONCAT(IFNULL(closed_reason,''),'；支付晚到已入账') WHERE id=?")
+          db()->prepare("UPDATE orders SET status=1, paid_verified=1, trade_no=?, paid_at=IFNULL(paid_at,NOW()), result_html=?, closed_reason=CONCAT(IFNULL(closed_reason,''),'；支付晚到已入账') WHERE id=?")
             ->execute([$tn, $note, $lo['id']]);
         }
         db()->commit();
@@ -620,20 +631,20 @@ function pay_poll(array $o): bool {
   $m = (string)($o['pay_method'] ?? '');
   // 多通道查单：chN_alipay / chN_wxpay
   if (preg_match('/^ch(\d+)_(alipay|wxpay)$/', $m, $mch)) {
-    $c = channel_get((int)$mch[1], (int)$o['merchant_id']);
+    $c = channel_get((int)$mch[1], order_pay_owner_id($o));
     if (!$c) return false;
     if ($c['kind'] === 'xunhupay') return false; // 虎皮椒无查单接口，依赖回调
     return pay_epay_poll($c, $o);
   }
   // 旧版单通道易支付（epay_alipay / epay_wxpay）
   if (str_starts_with($m, 'epay_')) {
-    $cfg = mpay_config('epay', (int)$o['merchant_id']);
+    $cfg = mpay_config('epay', order_pay_owner_id($o));
     if (empty($cfg['enabled']) || empty($cfg['api']) || empty($cfg['pid']) || empty($cfg['key'])) return false;
     return pay_epay_poll($cfg, $o);
   }
   if ($m === 'alipay') {
     require_once FK_APP . '/app/lib/alipay.sign.php';
-    $cfg = mpay_config('alipay', (int)$o['merchant_id']);
+    $cfg = mpay_config('alipay', order_pay_owner_id($o));
     if (empty($cfg['app_id']) || empty($cfg['private_key']) || empty($cfg['public_key'])) return false;
     $r = alipay_query((string)$o['no'], $cfg);
     if (!in_array($r['trade_status'] ?? '', ['TRADE_SUCCESS','TRADE_FINISHED'])) return false;
@@ -646,7 +657,7 @@ function pay_poll(array $o): bool {
     return pay_settle_verified((string)$o['no'], (string)($r['trade_no'] ?? ''));
   }
   if ($m === 'wechat') {
-    $cfg = mpay_config('wechat', (int)$o['merchant_id']);
+    $cfg = mpay_config('wechat', order_pay_owner_id($o));
     if (empty($cfg['mch_id']) || empty($cfg['api_key']) || empty($cfg['appid'])) return false;
     $r = wechat_orderquery((string)$o['no'], $cfg);
     if (!pay_wechat_query_ok($r, $cfg, $o)) return false;

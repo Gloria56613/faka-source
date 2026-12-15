@@ -39,6 +39,7 @@
 
   <?php if (is_super()): ?>
   <div class="side-grp">平台管理</div>
+  <a href="/admin/orders?scope=platform" class="<?= $nav==='platform_orders'?'on':'' ?>">💳 <span>平台代收订单</span></a>
   <a href="/admin/merchants" class="<?= $nav==='merchants'?'on':'' ?>">🏪 <span>商户管理</span></a>
   <a href="/admin/logs" class="<?= $nav==='logs'?'on':'' ?>">🔐 <span>登录记录</span></a>
   <a href="/admin/ipblock" class="<?= $nav==='ipblock'?'on':'' ?>">🛡 <span>IP 拉黑管理</span></a>

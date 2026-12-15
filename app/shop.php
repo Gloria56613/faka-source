@@ -147,7 +147,10 @@ function shop_order() {
     }
   }
   $pays = available_pay_methods($p);
-  view('shop_order', compact('p','qty','coupon','discount','pays'));
+  /* 平台统一收款：下单页需提前显示买家承担的平台手续费 */
+  $platformCollect = function_exists('merchant_uses_platform_collect') && merchant_uses_platform_collect($mid);
+  $platformCfg = function_exists('platform_fee_cfg') ? platform_fee_cfg() : ['pct' => 0.0, 'side' => 'buyer'];
+  view('shop_order', compact('p','qty','coupon','discount','pays','platformCollect','platformCfg'));
 }
 
 function shop_done() {

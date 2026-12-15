@@ -27,7 +27,11 @@
       </div>
       <div class="kv"><b>限购</b><span><?= $p['limit_total']?'总量限购 '.$p['limit_total'].' 件':'不限' ?><?= $p['limit_daily']?' · 每日限购 '.$p['limit_daily'].' 件':'' ?></span></div>
       <div class="kv"><b>下单要求</b><span><?= ['none'=>'无需联系方式','phone'=>'需填写手机号','email'=>'需填写邮箱'][$p['contact_type']] ?><?= $p['need_query_pw']?' · 需设置查单密码':'' ?></span></div>
-      <div class="kv"><b>手续费</b><span><?= $p['fee_mode']==='buyer'?'由买家承担（下单时按支付方式计算）':'由商家承担，商品价即实付' ?></span></div>
+      <?php
+      $__platCollect = function_exists('merchant_uses_platform_collect') && merchant_uses_platform_collect((int)$p['merchant_id']);
+      $__platFee = $__platCollect && function_exists('platform_fee_cfg') ? platform_fee_cfg() : ['pct' => 0.0, 'side' => 'buyer'];
+      ?>
+      <div class="kv"><b>手续费</b><span><?= $p['fee_mode']==='buyer'?'由买家承担（下单时按支付方式计算）':'由商家承担，商品价即实付' ?><?php if($__platCollect): ?> · 平台统一收款<?php if((float)$__platFee['pct'] > 0): ?>，平台手续费 <?= rtrim(rtrim(number_format((float)$__platFee['pct'], 2, '.', ''), '0'), '.') ?>%<?= $__platFee['side']==='buyer'?'（买家承担）':'（商家承担）' ?><?php endif; ?><?php endif; ?></span></div>
       <div class="kv"><b>发货方式</b><span><?= $p['delivery_type']==='manual'?'支付后店主人工处理，凭查单密码在订单查询页查看':'支付成功后系统立即发货' ?></span></div>
       <div style="display:flex;gap:12px;align-items:center;margin-top:18px;flex-wrap:wrap">
         <div class="qty"><button onclick="ch(-1)">−</button><input id="q" type="number" min="1" value="1" onchange="chk()"><button onclick="ch(1)">＋</button></div>

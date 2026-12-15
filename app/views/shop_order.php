@@ -1,4 +1,11 @@
 <?php require __DIR__.'/_hd.php'; shop_header('订单确认'); ?>
+<?php
+$__platformCollect = !empty($platformCollect);
+$__platPct = (float)($platformCfg['pct'] ?? 0);
+$__platSide = (($platformCfg['side'] ?? 'buyer') === 'shop') ? 'shop' : 'buyer';
+$__goods = max(0, round((float)$p['price'] * $qty - (float)$discount, 2));
+$__platformFee = $__platformCollect ? round($__goods * $__platPct / 100, 2) : 0.0;
+?>
 <h2 style="margin-bottom:14px">🧾 订单确认</h2>
 <form id="of" onsubmit="return submitOrder(event)">
 <input type="hidden" name="product_id" value="<?= (int)$p['id'] ?>">
@@ -67,6 +74,9 @@
       <div class="line" id="l-coupon-row" style="<?= $coupon?'':'display:none' ?>"><span>优惠券（<?= e($clabel) ?>）</span><span style="color:var(--ok)" id="l-coupon">-¥<?= money($discount) ?></span></div>
       <div class="line"><span>商品小计</span><span id="l-sub">¥<?= money($p['price']*$qty) ?></span></div>
       <div class="line"><span>支付手续费<?= $p['fee_mode']==='shop'?'（商家承担）':'' ?></span><span id="l-fee">¥0.00</span></div>
+      <?php if($__platformCollect && $__platSide === 'buyer'): ?>
+      <div class="line"><span>平台手续费</span><span id="l-platform">¥<?= money($__platformFee) ?></span></div>
+      <?php endif; ?>
       <div class="line total"><span>应付金额</span><span class="price" id="l-total">¥<?= money($p['price']*$qty-$discount) ?></span></div>
       <button class="btn block" id="sb" style="margin-top:16px;font-size:15px;padding:14px" <?= $pays?'':'disabled' ?>>确认支付</button>
       <div class="hint" style="text-align:center;margin-top:10px">下单即表示已阅读并同意<a href="<?= sp('/notice') ?>" style="color:var(--c1)">《购买说明》</a></div>
@@ -79,14 +89,21 @@
 <script>
 window.CSRF='<?= csrf_token() ?>';
 const PRICE=<?= (float)$p['price'] ?>, QTY=<?= (int)$qty ?>; let DISC=<?= (float)$discount ?>; const FEEMODE='<?= e($p['fee_mode']) ?>';
+const COLLECT_MODE=<?= $__platformCollect ? 'true' : 'false' ?>;
+const PLATFORM_PCT=<?= json_encode((float)$__platPct) ?>;
+const PLATFORM_SIDE=<?= json_encode((string)$__platSide) ?>;
 let COUPON_NAME=<?= json_encode($clabel) ?>;
+function money2(n){return Math.round((Number(n)+Number.EPSILON)*100)/100}
 document.querySelectorAll('.pm').forEach(el=>el.onclick=()=>{document.querySelectorAll('.pm').forEach(x=>x.className='pm');el.className='pm on';el.querySelector('input').checked=true;calc()});
 function calc(){
   const on=document.querySelector('.pm.on');let fee=0;
-  if(on){fee=+( ( (PRICE*QTY-DISC) * parseFloat(on.dataset.fee)/100 ).toFixed(2))}
+  const goods=Math.max(0,money2(PRICE*QTY-DISC));
+  if(on){fee=money2(goods*parseFloat(on.dataset.fee)/100)}
+  const pf=COLLECT_MODE?money2(goods*PLATFORM_PCT/100):0;
   document.getElementById('l-fee').textContent='¥'+fee.toFixed(2);
-  const t=FEEMODE==='buyer'?PRICE*QTY-DISC+fee:PRICE*QTY-DISC;
-  document.getElementById('l-total').textContent='¥'+t.toFixed(2);
+  const pfEl=document.getElementById('l-platform');if(pfEl)pfEl.textContent='¥'+pf.toFixed(2);
+  const t=goods+(FEEMODE==='buyer'?fee:0)+(COLLECT_MODE&&PLATFORM_SIDE==='buyer'?pf:0);
+  document.getElementById('l-total').textContent='¥'+money2(t).toFixed(2);
 }
 async function applyCoupon(){
   const code=document.getElementById('coupon').value.trim();

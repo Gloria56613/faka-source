@@ -155,8 +155,8 @@ function saveTxt(){
 </script>
 <?php require __DIR__.'/_ft.php'; shop_footer(); ?>
 <?php function offline_view_text(array $o): string {
-  // 按订单所属商户读线下转账配置（不能读平台全局）
-  $__m = (int)($o['merchant_id'] ?? 0);
+  // 必须按订单的收款归属读取线下转账配置：平台代收订单应显示平台管理员的收款信息
+  $__m = function_exists('order_pay_owner_id') ? order_pay_owner_id($o) : (int)($o['merchant_id'] ?? 0);
   $of = function_exists('mpay_config') ? mpay_config('offline', $__m) : [];
   return offline_pay_info($of, $o['no'], (float)$o['amount']);
 } ?>

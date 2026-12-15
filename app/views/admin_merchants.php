@@ -1,4 +1,8 @@
-<?php require __DIR__.'/_admin.php'; admin_header('商户管理','merchants'); ?>
+<?php require __DIR__.'/_admin.php'; admin_header('商户管理','merchants');
+$__pf = function_exists('platform_fee_cfg') ? platform_fee_cfg() : ['pct'=>(float)setting('platform_fee_pct','0'), 'side'=>(string)setting('platform_fee_side','buyer')];
+$__pfPct = (float)($__pf['pct'] ?? 0);
+$__pfSide = (($__pf['side'] ?? 'buyer') === 'shop') ? 'shop' : 'buyer';
+?>
 <div class="stat">
   <div class="b hl">
     <div class="t">入驻商户</div>
@@ -26,6 +30,15 @@
   <?php if (!empty($kw)): ?>
   <div class="hint" style="margin-top:9px">找到 <b><?= count($rows) ?></b> 个匹配「<?= e($kw) ?>」的商户</div>
   <?php endif; ?>
+</div>
+
+<div class="panel" style="margin-bottom:16px;border-left:4px solid #f79009;background:linear-gradient(135deg,#fffbeb,#fff)">
+  <h2>💳 平台代收说明（仅平台管理员可切换）</h2>
+  <div style="font-size:13px;line-height:2;color:#7c4a03">
+    <b>平台代收</b> = 使用<b>平台管理员收款通道</b>、按平台手续费结算、该商户后台<b>不能修改支付配置</b>、提现走<b>余额申请</b>；取消平台代收后，恢复该商户自行配置收款。<br>
+    当前平台手续费：<b><?= e(number_format($__pfPct, 2, '.', '')) ?>%</b>，由 <b><?= $__pfSide === 'shop' ? '商户（从结算金额扣除）' : '买家（加到应付金额）' ?></b> 承担。
+  </div>
+  <div class="hint" style="margin-top:8px">切换只影响之后的订单；历史订单按创建时的收款方式快照结算，历史平台代收余额仍可在「余额与提现」申请。平台管理员账号不能切换为平台代收，始终自行配置收款。</div>
 </div>
 
 <div class="panel" style="margin-bottom:16px;background:#f7f9ff;border:1px solid #dbe4ff">
@@ -61,9 +74,13 @@
 <div class="panel">
   <h2>全部商户（<?= count($rows) ?>）</h2>
   <div style="overflow-x:auto">
-  <table class="tbl" style="min-width:860px">
-    <tr><th>ID</th><th>商户</th><th>店铺</th><th>商品</th><th>卡密</th><th>成交</th><th>状态</th><th>注册时间</th><th>操作</th></tr>
-    <?php foreach ($rows as $m): $isMe = (int)$m['id'] === (int)(merchant()['id'] ?? 0); ?>
+  <table class="tbl" style="min-width:1040px">
+    <tr><th>ID</th><th>商户</th><th>店铺</th><th>商品</th><th>卡密</th><th>成交</th><th>收款方式</th><th>状态</th><th>注册时间</th><th>操作</th></tr>
+    <?php foreach ($rows as $m):
+      $isMe = (int)$m['id'] === (int)(merchant()['id'] ?? 0);
+      $__isAdminRow = (int)($m['is_admin'] ?? 0) === 1;
+      $__pm = (($m['pay_mode'] ?? 'merchant') === 'platform') ? 'platform' : 'merchant';
+    ?>
     <tr>
       <td><?= (int)$m['id'] ?><?= $m['is_admin'] ? ' <span class="st s1" style="font-size:10px">平台</span>' : '' ?></td>
       <td>
@@ -77,15 +94,30 @@
       <td><?= (int)$m['prods'] ?></td>
       <td><?= (int)$m['stock'] ?></td>
       <td><b>¥<?= money((float)$m['gmv']) ?></b><div style="font-size:11px;color:var(--tx2)"><?= (int)$m['sold'] ?> 单</div></td>
+      <td>
+        <?php if ($__isAdminRow): ?>
+          <span class="st s1">平台管理员</span><div style="font-size:11px;color:var(--tx2);margin-top:3px">自行配置收款</div>
+        <?php elseif ($__pm === 'platform'): ?>
+          <span class="st s0">平台代收</span><div style="font-size:11px;color:var(--tx2);margin-top:3px">使用平台通道</div>
+        <?php else: ?>
+          <span class="st s2">商户自收</span><div style="font-size:11px;color:var(--tx2);margin-top:3px">自行配置收款</div>
+        <?php endif; ?>
+      </td>
       <td><span class="st <?= (int)$m['status']===1?'s2':'s3' ?>"><?= (int)$m['status']===1?'正常':'已停用' ?></span></td>
       <td style="font-size:11.5px;color:var(--tx2);white-space:nowrap"><?= e(substr($m['created_at'],0,10)) ?></td>
       <td style="white-space:nowrap">
         <?php if (!$isMe): ?>
-          <?= adm_btn('/admin/merchants?act=toggle',['id'=>(int)$m['id']], (int)$m['status']===1?'停用':'启用', 'btn sm '.((int)$m['status']===1?'err':'ok'), ((int)$m['status']===1?'停用':'启用').'商户「'.$m['username'].'」？') ?>
+          <?php if (!$__isAdminRow): ?>
+          <?= adm_btn('/admin/merchants?act=paymode', ['id'=>(int)$m['id'], 'mode'=>$__pm === 'platform' ? 'merchant' : 'platform'], $__pm === 'platform' ? '恢复商户自收' : '改为平台代收', 'btn sm '.($__pm === 'platform' ? 'ok' : 'ghost'), $__pm === 'platform' ? '恢复商户自收？恢复后该商户可自行配置收款通道；历史平台代收订单与余额不受影响。' : '开启平台代收？该商户将使用平台管理员收款通道、按平台手续费结算，后台不能修改支付配置，提现走余额申请。') ?>
+          <?php endif; ?>
+          <?php if (!$__isAdminRow): ?>
+            <?= adm_btn('/admin/merchants?act=toggle',['id'=>(int)$m['id']], (int)$m['status']===1?'停用':'启用', 'btn sm '.((int)$m['status']===1?'err':'ok'), ((int)$m['status']===1?'停用':'启用').'商户「'.$m['username'].'」？') ?>
+          <?php endif; ?>
           <button class="btn sm ghost" onclick="pwReset(<?= (int)$m['id'] ?>,'<?= e(addslashes($m['username'])) ?>')">改密</button>
-          <?php if ((int)$m['prods'] === 0): ?>
+          <?php if (!$__isAdminRow && (int)$m['prods'] === 0): ?>
             <?= adm_btn('/admin/merchants?act=del',['id'=>(int)$m['id']],'删除','btn sm gray','彻底删除商户「'.$m['username'].'」？不可恢复。') ?>
           <?php endif; ?>
+          <?php if ($__isAdminRow): ?><div class="hint" style="margin-top:4px">平台管理员账号受保护，不可停用/删除</div><?php endif; ?>
         <?php else: ?>
           <span style="font-size:11.5px;color:var(--tx2)">当前登录</span>
         <?php endif; ?>

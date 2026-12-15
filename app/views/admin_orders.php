@@ -9,7 +9,9 @@
 <option value="3">已关闭</option></select>
 <input name="kw" id="fkw" placeholder="订单号 / 交易号 / 邮箱">
 <button class="btn sm">筛选</button>
-<a class="btn sm gray" href="/admin/orders">重置</a></form>
+<a class="btn sm gray" href="/admin/orders">重置</a>
+<?php if (is_super()): ?><a class="btn sm ghost" href="/admin/orders?scope=platform">平台代收订单</a><?php endif; ?>
+</form>
 <table class="tbl"><tr><th>订单号</th><th>商品</th><th>金额</th><th>方式</th><th>状态</th><th>联系方式</th><th>时间</th><th>操作</th></tr>
 <?php
 $ids = array_column($orders,'id');
@@ -29,8 +31,12 @@ foreach($orders as $o): ?>
 <td style="font-size:12px"><?= e($o['created_at']) ?></td>
 <td style="white-space:nowrap">
 <?php if($o['status']==0): ?>
-<button class="btn sm ghost" onclick="poll('<?= e($o['no']) ?>',this)">查单</button>
-<button class="btn sm ok" onclick="man('<?= e($o['no']) ?>')">手动发货</button>
+<button class="btn sm ghost" onclick='poll(<?= json_encode((string)$o['no'], JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_UNESCAPED_UNICODE) ?>,this)'>查单</button>
+<?php if ((int)($o['collect_mode'] ?? 0) !== 1 || is_super()): ?>
+<button class="btn sm ok" onclick='man(<?= json_encode((string)$o['no'], JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_UNESCAPED_UNICODE) ?>)'>手动发货</button>
+<?php else: ?>
+<div class="hint" style="margin-top:4px">平台代收订单：需平台管理员确认收款后发货，商户不能自行标记已付款。</div>
+<?php endif; ?>
 <?= adm_btn('/admin/orders?act=close',['no'=>$o['no']],'关闭','btn sm err','关闭该订单？') ?>
 <?= adm_btn('/admin/orders?act=sync',['no'=>$o['no']],'查单补发','btn sm ghost','向支付平台查询该单并尝试补发？') ?>
 <?php elseif($o['status']==1): ?>

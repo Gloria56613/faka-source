@@ -33,6 +33,90 @@ function first_admin_setup_available(): bool {
   return ((int)db()->query('SELECT COUNT(*) FROM merchants')->fetchColumn()) === 0;
 }
 
+/* ============ 平台统一收款（1.0.3） ============ */
+
+/* 平台收款通道归属：第一个平台管理员账号（通常即主站/平台方） */
+function platform_owner_id(): int {
+  $st = db()->query('SELECT id FROM merchants WHERE is_admin=1 ORDER BY id ASC LIMIT 1');
+  $row = $st->fetch();
+  return $row ? (int)$row['id'] : 0;
+}
+
+/* 某商户的收款方式：merchant=自行配置，platform=平台统一收款。
+   仅平台管理员可切换，商户自身没有修改入口。 */
+function merchant_pay_mode(int $mid): string {
+  if ($mid <= 0) return 'merchant';
+  $st = db()->prepare('SELECT pay_mode FROM merchants WHERE id=? LIMIT 1');
+  $st->execute([$mid]);
+  $row = $st->fetch();
+  return ($row && (string)$row['pay_mode'] === 'platform') ? 'platform' : 'merchant';
+}
+function merchant_uses_platform_collect(int $mid): bool {
+  return merchant_pay_mode($mid) === 'platform';
+}
+
+/* 平台手续费配置：按订单商品金额（优惠后）计算。
+   side=buyer 时加收到买家支付金额；side=shop 时从商户结算金额扣除。 */
+function platform_fee_cfg(): array {
+  $pct = (float)setting('platform_fee_pct', '0');
+  if (!is_finite($pct)) $pct = 0.0;
+  $pct = max(0.0, min(100.0, $pct));
+  $side = setting('platform_fee_side', 'buyer') === 'shop' ? 'shop' : 'buyer';
+  return ['pct' => $pct, 'side' => $side];
+}
+
+/* 当前订单应使用的收款配置归属商户 */
+function payment_owner_for_merchant(int $mid): int {
+  if ($mid <= 0) return 0;
+  if (merchant_uses_platform_collect($mid)) {
+    $owner = platform_owner_id();
+    return $owner > 0 ? $owner : 0;
+  }
+  return $mid;
+}
+
+/* 历史订单按快照的 pay_owner_id 走；没有快照（旧订单）时回退到订单所属商户 */
+function order_pay_owner_id(array $order): int {
+  $owner = (int)($order['pay_owner_id'] ?? 0);
+  return $owner > 0 ? $owner : (int)($order['merchant_id'] ?? 0);
+}
+
+/* 统一算价：商品金额、网关手续费、平台手续费、买家实付、商户应结算金额。
+   所有金额以元为单位，保留 2 位；结算金额不会为负。 */
+function payment_pricing(float $goods, string $productFeeMode, float $channelFeePct, bool $platformCollect): array {
+  $goods = max(0.0, round($goods, 2));
+  $channelFeePct = max(0.0, min(100.0, $channelFeePct));
+  $gatewayFee = round($goods * $channelFeePct / 100, 2);
+  $pf = $platformCollect ? platform_fee_cfg() : ['pct' => 0.0, 'side' => 'buyer'];
+  $platformFee = $platformCollect ? round($goods * $pf['pct'] / 100, 2) : 0.0;
+
+  $amount = $goods;
+  if ($productFeeMode === 'buyer') $amount += $gatewayFee;
+  if ($platformCollect && $pf['side'] === 'buyer') $amount += $platformFee;
+
+  $settle = 0.0;
+  if ($platformCollect) {
+    $settle = $goods;
+    if ($productFeeMode === 'shop') $settle -= $gatewayFee;
+    if ($pf['side'] === 'shop') $settle -= $platformFee;
+    $settle = max(0.0, round($settle, 2));
+  }
+
+  $amount = round($amount, 2);
+  if ($amount <= 0) $amount = 0.01;
+
+  return [
+    'goods' => $goods,
+    'gateway_fee' => $gatewayFee,
+    'platform_fee' => $platformFee,
+    'platform_fee_pct' => (float)$pf['pct'],
+    'platform_fee_side' => $platformCollect ? $pf['side'] : 'buyer',
+    'collect_mode' => $platformCollect ? 1 : 0,
+    'amount' => $amount,
+    'settle_amount' => $settle,
+  ];
+}
+
 /* 数据隔离条件：普通商户只看自己；管理员看全部 */
 /* 数据归属条件
    严格模式（默认）：所有账号都只看自己的数据，平台管理员也不例外。

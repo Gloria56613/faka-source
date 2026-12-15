@@ -6,7 +6,13 @@ $of = json_decode($s['pay_offline'] ?: '{}', true) ?: [];
 function ck(array $a, string $k, $d = '') { return $a[$k] ?? $d; }
 function ckin(array $a, string $k) { return !empty($a[$k]) ? 'checked' : ''; }
 ?>
-<?php $__m = merchant(); $me = $__m ?: []; $__url = $__m ? shop_url($__m) : base_url(); ?>
+<?php
+$__m = merchant(); $me = $__m ?: []; $__url = $__m ? shop_url($__m) : base_url();
+$__lockedPay = function_exists('channels_platform_locked') ? channels_platform_locked() : false;
+$__pf = function_exists('platform_fee_cfg') ? platform_fee_cfg() : ['pct'=>(float)setting('platform_fee_pct','0'), 'side'=>(string)setting('platform_fee_side','buyer')];
+$__pfPct = (float)($__pf['pct'] ?? 0);
+$__pfSide = (($__pf['side'] ?? 'buyer') === 'shop') ? 'shop' : 'buyer';
+?>
 <div class="panel" style="margin-bottom:16px;background:linear-gradient(135deg,#f6f4ff,#fbf8ff);border:1px solid #e3ddff">
   <h2>🔗 你的店铺地址</h2>
   <div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap">
@@ -24,6 +30,39 @@ function ckin(array $a, string $k) { return !empty($a[$k]) ? 'checked' : ''; }
 <div class="fld" style="grid-column:1/-1"><label>首页公告（支持换行）</label><textarea name="shop_notice" rows="2"><?= e($s['shop_notice']) ?></textarea></div>
 <div class="fld"><label>页脚版权（留空自动生成）</label><input name="shop_footer" value="<?= e($s['shop_footer']) ?>"></div>
 </div></div>
+
+<?php if ($__lockedPay): ?>
+<div class="panel" style="margin-bottom:16px;border-left:4px solid #f79009;background:linear-gradient(135deg,#fffbeb,#fff)">
+  <h2>🔒 本店已开启「平台统一收款」</h2>
+  <div style="font-size:13.5px;line-height:2;color:#7c4a03">
+    <div>买家付款将进入<b>平台管理员统一收款通道</b>，按订单应结算金额计入你的余额；本店后台<b>不能修改支付配置</b>。</div>
+    <div style="margin-top:6px">当前平台手续费：<b><?= e(number_format($__pfPct, 2, '.', '')) ?>%</b>，由 <b><?= $__pfSide === 'shop' ? '商户（从结算金额扣除）' : '买家（加到应付金额）' ?></b> 承担。</div>
+    <div class="hint" style="margin-top:8px">提现请前往 <a href="/admin/withdraws" style="color:var(--c1)">余额与提现</a> 申请余额提现。如需恢复自行配置收款，请联系平台管理员将收款方式切回「商户自收」。</div>
+  </div>
+</div>
+<?php endif; ?>
+
+<?php if (is_super()): ?>
+<div class="panel" style="margin-bottom:16px;border-left:4px solid #6d5efc;background:linear-gradient(135deg,#f6f4ff,#fff)">
+  <h2>💳 平台手续费（仅平台管理员可配置）</h2>
+  <div class="hint" style="line-height:1.9;margin-bottom:10px">
+    仅对「平台代收」商户的订单生效：平台手续费 = 商品小计（优惠后）× 费率；订单创建时按此费率快照结算，之后调整不影响历史订单。
+  </div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 14px">
+    <div class="fld"><label>平台手续费率 %（0-100，支持小数）</label>
+      <input name="platform_fee_pct" type="number" min="0" max="100" step="0.01" value="<?= e(number_format($__pfPct, 2, '.', '')) ?>">
+      <div class="hint">例如 2.5 表示 2.5%；超过 0-100 范围会按边界保存</div>
+    </div>
+    <div class="fld"><label>手续费承担方</label>
+      <select name="platform_fee_side">
+        <option value="buyer" <?= $__pfSide === 'buyer' ? 'selected' : '' ?>>买家承担（加到买家应付金额）</option>
+        <option value="shop" <?= $__pfSide === 'shop' ? 'selected' : '' ?>>商户承担（从商户结算金额扣除）</option>
+      </select>
+    </div>
+  </div>
+  <div class="hint">仅平台管理员可见、可保存；非平台管理员提交这些字段会被忽略。</div>
+</div>
+<?php endif; ?>
 
 <?php /* ===== 我的公告（商户自己发布，前台展示）===== */ ?>
 <div class="panel" style="margin-bottom:16px">
@@ -72,6 +111,7 @@ function ckin(array $a, string $k) { return !empty($a[$k]) ? 'checked' : ''; }
   </div>
 </div>
 
+<?php if (!$__lockedPay): ?>
 <div class="panel" style="margin-bottom:16px"><h2>① 易支付通道（推荐 · 一个接口同时支持支付宝+微信，含扫码/跳转）</h2>
 <label class="sw"><input type="checkbox" name="epay_enabled" value="1" <?= ckin($ep,'enabled') ?>> 启用易支付聚合通道</label>
 <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 14px">
@@ -114,6 +154,7 @@ function ckin(array $a, string $k) { return !empty($a[$k]) ? 'checked' : ''; }
 <div class="fld"><label>开户行/说明</label><input name="offline_bank" value="<?= e(ck($of,'bank')) ?>"></div>
 <div class="fld" style="grid-column:1/-1"><label>买家提示语</label><input name="offline_tip" value="<?= e(ck($of,'tip')) ?>" placeholder="转账后把截图发给店主 QQ，确认后秒发"></div>
 </div></div>
+<?php endif; ?>
 
 
 <div class="panel" style="margin-bottom:16px"><h2>⑤ 邮件通知（买家收卡密 + 店主收新单提醒）</h2>
@@ -176,7 +217,9 @@ function ckin(array $a, string $k) { return !empty($a[$k]) ? 'checked' : ''; }
 </div></details>
 <?php endif; ?>
 </div>
+<?php if (!$__lockedPay): ?>
 <?php include __DIR__ . '/_channels.php'; ?>
+<?php endif; ?>
 <div style="position:sticky;bottom:14px;text-align:right"><button class="btn" style="padding:12px 40px;font-size:15px;box-shadow:0 6px 20px rgba(99,102,241,.4)">💾 保存全部设置</button></div>
 </form>
 
